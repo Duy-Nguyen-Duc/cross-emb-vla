@@ -1,0 +1,18 @@
+{
+  "root": "demo_data/real",
+  "graph_dir": "assets/kinematic_graphs",
+  "fps": 20,
+  "teleop": true,
+  "qpos_width": 14,
+  "max_episodes_per_task": 1000,
+  "base_camera": "third_view_camera",
+  "wrist_camera": "hand_camera",
+  "robots": {
+    "real_franka": {"urdf": "/abs/path/franka_with_gripper.urdf", "grip_open": 1.0, "gripper_lo": 0.0, "gripper_hi": 0.08},
+    "real_ur": {"urdf": "/abs/path/ur5e_with_gripper.urdf", "grip_open": 1.0, "gripper_lo": 0.0, "gripper_hi": 0.085}
+  },
+  "tasks": {
+    "PickCube": {"instruction": "Pick up the cube.", "object": "cube"},
+    "PushCube": {"instruction": "Push the cube forward.", "object": "cube"}
+  }
+}

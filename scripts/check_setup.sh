@@ -51,6 +51,17 @@ T5EncoderModel.from_pretrained("t5-base"); T5Tokenizer.from_pretrained("t5-base"
 AutoModelForDepthEstimation.from_pretrained("depth-anything/Depth-Anything-V2-Metric-Indoor-Small-hf")
 torch.hub.load("facebookresearch/dinov2", "dinov2_vitb14_reg", skip_validation=True)
 PY
+python - <<'PY' && ok "Depth-Anything-V2 image processor (steering with --depth da2)" || echo "  [--] Depth-Anything-V2 image processor not cached: only needed for steering with --depth da2 (scripts/setup_env.sh)"
+import os; os.environ.setdefault("HF_HUB_OFFLINE", "1")
+from transformers import AutoImageProcessor
+AutoImageProcessor.from_pretrained("depth-anything/Depth-Anything-V2-Metric-Indoor-Small-hf")
+PY
+python - <<'PY' && ok "owlv2-base-patch16-ensemble, sam-vit-base (steering with --detector owlv2)" || echo "  [--] OWLv2 / SAM not cached: only needed for steering with --detector owlv2 (scripts/setup_env.sh)"
+import os; os.environ.setdefault("HF_HUB_OFFLINE", "1")
+from transformers import Owlv2ForObjectDetection, Owlv2Processor, SamModel, SamProcessor
+Owlv2Processor.from_pretrained("google/owlv2-base-patch16-ensemble"); Owlv2ForObjectDetection.from_pretrained("google/owlv2-base-patch16-ensemble")
+SamProcessor.from_pretrained("facebook/sam-vit-base"); SamModel.from_pretrained("facebook/sam-vit-base")
+PY
 
 echo "software Vulkan renderer (lavapipe)"
 VK=${VK_FALLBACK_ROOT:-}

@@ -1,7 +1,7 @@
 #!/bin/bash
 # Conda env, pinned packages, ManiSkill fork + renderer patch, robot assets, pretrained weights. Safe to rerun.
 #   bash scripts/setup_env.sh
-# Variables: CONDA_ENV (kgraph), MANISKILL_ROOT (../ManiSkill), MS_ASSET_DIR (~/.maniskill), MS_COMMIT, SKIP_PRETRAINED=1
+# Variables: CONDA_ENV (kgraph), MANISKILL_ROOT (../ManiSkill), MS_ASSET_DIR (~/.maniskill), MS_COMMIT, SKIP_PRETRAINED=1, SKIP_DETECTOR=1 (no OWLv2 / SAM)
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd); cd "$ROOT"
 CONDA_ENV=${CONDA_ENV:-kgraph}
@@ -15,12 +15,20 @@ eval "$(conda shell.bash hook)"
 conda env list | grep -qE "^$CONDA_ENV\s" || { log "creating env $CONDA_ENV"; conda create -y -n "$CONDA_ENV" python=3.10.16 pip; }
 conda activate "$CONDA_ENV"
 export PYTHONNOUSERSITE=1
+if [ -n "${VK_FALLBACK_ROOT:-}" ]; then   # no-root renderer tree: also provides libX11, which sapien needs to import
+  export LD_LIBRARY_PATH=$VK_FALLBACK_ROOT/usr/lib/x86_64-linux-gnu:$VK_FALLBACK_ROOT/lib/x86_64-linux-gnu:${LD_LIBRARY_PATH:-}
+fi
 python -c "import sys; assert sys.version_info[:2] == (3, 10), sys.version"
 
 log "torch 2.6.0 + cu124"
 python -m pip install --quiet torch==2.6.0 torchvision==0.21.0 --index-url https://download.pytorch.org/whl/cu124
 log "pinned requirements"
 python -m pip install --quiet -r requirements.txt
+# sapien pulls the GUI build of OpenCV, which needs libGL; keep only the headless build
+if python -m pip show opencv-python > /dev/null 2>&1; then
+  python -m pip uninstall --quiet -y opencv-python
+  python -m pip install --quiet --force-reinstall --no-deps "opencv-python-headless==4.11.0.86"
+fi
 
 log "ManiSkill fork at $MANISKILL_ROOT ($MS_COMMIT)"
 if [ ! -d "$MANISKILL_ROOT/.git" ]; then
@@ -43,12 +51,23 @@ for a in xarm6 widowxai; do python -m mani_skill.utils.download_asset -y "$a"; d
 if [ "${SKIP_PRETRAINED:-0}" != 1 ]; then
   log "pretrained caches: t5-base, Depth-Anything-V2-Metric-Indoor-Small, dinov2_vitb14_reg"
   python - <<'PY'
-from transformers import T5EncoderModel, T5Tokenizer, AutoModelForDepthEstimation
+from transformers import T5EncoderModel, T5Tokenizer, AutoImageProcessor, AutoModelForDepthEstimation
 import torch
 T5EncoderModel.from_pretrained("t5-base"); T5Tokenizer.from_pretrained("t5-base")
 AutoModelForDepthEstimation.from_pretrained("depth-anything/Depth-Anything-V2-Metric-Indoor-Small-hf")
+AutoImageProcessor.from_pretrained("depth-anything/Depth-Anything-V2-Metric-Indoor-Small-hf")
 torch.hub.load("facebookresearch/dinov2", "dinov2_vitb14_reg")
 print("pretrained caches OK")
 PY
+  if [ "${SKIP_DETECTOR:-0}" != 1 ]; then
+    # only for steering with --detector owlv2 (eval/object_locator.py)
+    log "detector caches: owlv2-base-patch16-ensemble, sam-vit-base"
+    python - <<'PY'
+from transformers import Owlv2ForObjectDetection, Owlv2Processor, SamModel, SamProcessor
+Owlv2Processor.from_pretrained("google/owlv2-base-patch16-ensemble"); Owlv2ForObjectDetection.from_pretrained("google/owlv2-base-patch16-ensemble")
+SamProcessor.from_pretrained("facebook/sam-vit-base"); SamModel.from_pretrained("facebook/sam-vit-base")
+print("detector caches OK")
+PY
+  fi
 fi
 log "done; next: bash scripts/check_setup.sh"

@@ -347,10 +347,17 @@ def run_pair(args):
     manifest = json.loads(Path(args.manifest).read_text())
     grange = json.loads((REPO / 'demo_data/robomimic/lerobot' / robot / 'meta/gripper_range.json').read_text())
     g_lo, g_hi = float(grange['lo']), float(grange['hi'])
-    policy = InferenceWrapper(Path(args.checkpoint), device='cuda:0')
-    policy.set_robot_uid(f'{robot}_rel')
-    head = policy.model.flow_matching_head
-    assert head.action_horizon == EXEC_HORIZON and head.num_inference_timesteps == 4, 'benchmark protocol: 4 denoising steps'
+    remote = None
+    if args.policy == 'remote':           # baseline behind a policy server (eval/remote_policy.py): OSC_POSE delta commands
+        if args.steer > 0:
+            raise SystemExit('remote baselines are evaluated without steering')
+        from eval.remote_policy import RemotePolicyClient
+        remote = RemotePolicyClient(args.remote, robot)
+    else:
+        policy = InferenceWrapper(Path(args.checkpoint), device='cuda:0')
+        policy.set_robot_uid(f'{robot}_rel')
+        head = policy.model.flow_matching_head
+        assert head.action_horizon == EXEC_HORIZON and head.num_inference_timesteps == 4, 'benchmark protocol: 4 denoising steps'
     sim = Sim(robot, task, str(Path(args.sock_dir) / f'{robot}__{task}.sock'))
     steer = Steering(robot, task, args.steer, sim.info['fixtures']) if args.steer > 0 else None
 
@@ -361,11 +368,19 @@ def run_pair(args):
         return dict(image=o['image'], wrist=o['wrist'], tcp_pose=tcp, grip=grip, site_mat=o.get('eef_site_mat'))
 
     def predict(element, seed):
+        if remote is not None:
+            st = np.concatenate([element['state.position'][0], element['state.rotation'][0], element['state.gripper'][0]])
+            return remote.predict(element['video.image'][0], element['video.wrist_image'][0], st.astype(np.float32),
+                                  element['annotation.human.task_description'][0], seed, EXEC_HORIZON)
         with torch.random.fork_rng(devices=[0]), torch.inference_mode():
             torch.manual_seed(seed)
             return policy.get_action(element)
 
     def executable(chunk, obs):
+        if remote is not None:
+            a = np.asarray(chunk, dtype=np.float32)
+            assert a.shape == (EXEC_HORIZON, 7), a.shape
+            return a
         g = np.asarray(chunk['action.gripper']).reshape(EXEC_HORIZON, -1)
         pos = np.asarray(chunk['action.position'])
         if steer is not None:
@@ -421,7 +436,9 @@ def run_pair(args):
     n_succ = sum(x['success'] for x in episodes)
     result = dict(robot=robot, task=task, success_rate=n_succ / len(episodes), successes=n_succ, num_per_task=len(episodes),
                   policy_seed=POLICY_SEED, seed_base=SEED_BASE, request_seed_scheme='sha256-v1',
-                  checkpoint_sha256=manifest['checkpoint_sha256'], replan_steps=EXEC_HORIZON, denoising_steps=4,
+                  checkpoint_sha256=manifest['checkpoint_sha256'], replan_steps=EXEC_HORIZON,
+                  denoising_steps=remote.info.get('denoising_steps') if remote is not None else 4,
+                  policy=remote.info if remote is not None else 'kgraph',
                   step_budget=args.step_limit or HORIZON, steering=steering_spec(args.steer), simulator=sim.info,
                   total_seconds=time.perf_counter() - total_start, replay_exact=True)
     temp = target.with_suffix('.json.tmp')
@@ -449,6 +466,15 @@ def sha256(p):
     return h.hexdigest()
 
 
+def dir_digest(d):
+    """Checkpoint directory of a remote policy: hash of the relative paths, sizes and mtimes."""
+    h = hashlib.sha256()
+    for f in sorted(p for p in Path(d).rglob('*') if p.is_file()):
+        st = f.stat()
+        h.update(f'{f.relative_to(d)}:{st.st_size}:{int(st.st_mtime)}\n'.encode())
+    return h.hexdigest()
+
+
 def stage(name, ckpt, out):
     staged = out / 'staged' / name
     staged.mkdir(parents=True, exist_ok=True)
@@ -465,7 +491,10 @@ def stage(name, ckpt, out):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('--ckpt', type=Path)
+    ap.add_argument('--ckpt', type=Path, help='stage-3 checkpoint, or with --policy remote the checkpoint directory the server serves')
+    ap.add_argument('--policy', choices=['kgraph', 'remote'], default='kgraph',
+                    help='remote = a baseline behind a policy server (e.g. baselines/gr00t/server.py) at --remote')
+    ap.add_argument('--remote', help='host:port of the policy server (--policy remote)')
     ap.add_argument('--name')
     ap.add_argument('--out', type=Path)
     ap.add_argument('--steer', type=float, default=1.0, help='steering gain k; 0 = policy alone')
@@ -496,12 +525,15 @@ def main():
     env = dict(os.environ, PYTHONNOUSERSITE='1', PYTHONUNBUFFERED='1', OMP_NUM_THREADS='2', MKL_NUM_THREADS='2', OPENBLAS_NUM_THREADS='2',
                PYTHONPATH=str(REPO))
     out.mkdir(parents=True, exist_ok=True)
-    digest = sha256(ckpt)
-    staged = stage(args.name, ckpt, out)
+    if args.policy == 'remote' and not args.remote:
+        ap.error('--policy remote needs --remote host:port')
+    digest = dir_digest(ckpt) if args.policy == 'remote' else sha256(ckpt)
+    staged = ckpt if args.policy == 'remote' else stage(args.name, ckpt, out)
     manifest = out / f'{args.name}_manifest.json'
     manifest.write_text(json.dumps({'checkpoint': str(staged), 'source_checkpoint': str(ckpt), 'checkpoint_sha256': digest,
                                     'experiment': args.name,
-                                    'execution_protocol': {'replan_steps': EXEC_HORIZON, 'denoising_steps': 4, 'seed_base': SEED_BASE,
+                                    'execution_protocol': {'replan_steps': EXEC_HORIZON, 'denoising_steps': 4 if args.policy == 'kgraph' else 'server',
+                                                           'policy': args.policy, 'seed_base': SEED_BASE,
                                                            'policy_seed': POLICY_SEED, 'horizon': HORIZON, 'steering': steering_spec(args.steer)}},
                                    indent=2) + '\n')
     dest = out / args.name
@@ -513,7 +545,10 @@ def main():
         if (dest / f'{robot}__{task}.json').exists():
             return f'{robot}/{task}: already done'
         cmd = [sys.executable, str(Path(__file__).resolve()), '--pair', robot, task, '--checkpoint', str(staged), '--manifest', str(manifest),
-               '--out', str(dest), '--episodes', str(args.episodes), '--steer', str(args.steer), '--sock-dir', str(sock_dir)]
+               '--out', str(dest), '--episodes', str(args.episodes), '--steer', str(args.steer), '--sock-dir', str(sock_dir),
+               '--policy', args.policy]
+        if args.remote:
+            cmd += ['--remote', args.remote]
         if args.step_limit:
             cmd += ['--step-limit', str(args.step_limit)]
         t0 = time.time()

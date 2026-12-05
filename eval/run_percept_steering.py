@@ -15,7 +15,7 @@ import numpy as np
 
 REPO = Path(__file__).resolve().parents[1]
 MANISKILL = Path(os.environ.get('MANISKILL_ROOT', REPO.parent / 'ManiSkill'))
-VK = os.environ.get('VK_FALLBACK_ROOT')   # software Vulkan (lavapipe) root, see repro/temporal_graph/vulkan_lavapipe_norooot.sh
+VK = os.environ.get('VK_FALLBACK_ROOT')   # software Vulkan (lavapipe) root, see scripts/vulkan_lavapipe_noroot.sh
 CALIB = REPO / 'assets/wrist_camera/wrist_cameras.json'
 
 PAIRS = [
@@ -257,10 +257,15 @@ class Steering:
     spread over its first STEER_STEPS steps. Push/pull servo the contact line (and the approach while still behind
     the contact point); LiftPeg servoes only across the peg axis."""
 
-    def __init__(self, robot, task, k):
+    def __init__(self, robot, task, k, detector='color', depth='plane'):
         self.robot, self.task, self.k = robot, task, k
         self.spec = INTERACTIONS.get(task)
-        self.loc = ObjectLocator(robot, task) if self.spec else None
+        if self.spec and (detector, depth) != ('color', 'plane'):
+            # model-based perception: OWLv2 + SAM from a text prompt and/or Depth-Anything-V2 metric depth
+            from eval.object_locator import ObjectLocator as ModelLocator
+            self.loc = ModelLocator(robot, task, detector=detector, depth=depth)
+        else:
+            self.loc = ObjectLocator(robot, task) if self.spec else None
         self.state, self.last = {}, {}
 
     def reset(self):
@@ -358,10 +363,15 @@ def run_pair(args):
         raise RuntimeError('Partial pair exists; inspect before resuming in a fresh directory')
     manifest = json.loads(Path(args.manifest).read_text())
     policy_seed = int(manifest['execution_protocol'].get('policy_seed', POLICY_SEED))
-    policy = InferenceWrapper(Path(args.checkpoint), device='cuda:0')
-    policy.set_robot_uid(ROBOT_UID_TO_POLICY_UID[robot])
-    head = policy.model.flow_matching_head
-    assert head.num_inference_timesteps == 4 and head.action_horizon == EXEC_HORIZON
+    remote = None
+    if args.policy == 'remote':           # baseline behind a policy server (eval/remote_policy.py), delta ee commands
+        from eval.remote_policy import RemotePolicyClient
+        remote = RemotePolicyClient(args.remote, robot_key(robot))
+    else:
+        policy = InferenceWrapper(Path(args.checkpoint), device='cuda:0')
+        policy.set_robot_uid(ROBOT_UID_TO_POLICY_UID[robot])
+        head = policy.model.flow_matching_head
+        assert head.num_inference_timesteps == 4 and head.action_horizon == EXEC_HORIZON
     env = CPUGymWrapper(gym.make(
         task, obs_mode='rgb', robot_uids=robot,
         sim_config=dict(control_freq=20, sim_freq=100),
@@ -370,14 +380,22 @@ def run_pair(args):
         viewer_camera_configs=dict(shader_pack='default'), render_mode='rgb_array',
         control_mode='pd_ee_delta_pose'))
     env.unwrapped.print_sim_details()
-    steer = Steering(robot, task, args.steer) if args.steer > 0 else None
+    steer = Steering(robot, task, args.steer, args.detector, args.depth) if args.steer > 0 else None
 
     def predict(element, seed):
+        if remote is not None:
+            st = np.concatenate([element['state.position'][0], element['state.rotation'][0], element['state.gripper'][0]])
+            return remote.predict(element['video.image'][0], element['video.wrist_image'][0], st.astype(np.float32),
+                                  element['annotation.human.task_description'][0], seed, EXEC_HORIZON)
         with torch.random.fork_rng(devices=[0]), torch.inference_mode():
             torch.manual_seed(seed)
             return policy.get_action(element)
 
     def executable(chunk, obs):
+        if remote is not None:
+            a = np.asarray(chunk, dtype=np.float32)
+            assert a.shape == (EXEC_HORIZON, 6 + ACTION_GRIPPER_DIMS[robot_key(robot)]), a.shape
+            chunk = {'action.position': a[:, :3], 'action.rotation': a[:, 3:6], 'action.gripper': a[:, 6:]}
         g = np.asarray(chunk['action.gripper']).reshape(EXEC_HORIZON, -1)
         assert g.shape[1] == ACTION_GRIPPER_DIMS[robot_key(robot)]
         pos = np.asarray(chunk['action.position'])
@@ -453,9 +471,10 @@ def run_pair(args):
     result = dict(robot=robot, task=task, success_rate=n_succ / len(episodes), successes=n_succ,
                   num_per_task=len(episodes), few_shot=True, policy_seed=policy_seed, seed_base=SEED_BASE,
                   request_seed_scheme='sha256-v1', checkpoint_sha256=manifest['checkpoint_sha256'],
-                  replan_steps=EXEC_HORIZON, denoising_steps=4,
+                  replan_steps=EXEC_HORIZON, denoising_steps=remote.info.get('denoising_steps') if remote is not None else 4,
+                  policy=remote.info if remote is not None else 'kgraph',
                   step_budget=args.step_limit or STEP_LENGTHS[task],
-                  steering=steering_spec(args.steer), renderer_icd=os.environ.get('VK_ICD_FILENAMES'),
+                  steering=steering_spec(args.steer, args.detector, args.depth), renderer_icd=os.environ.get('VK_ICD_FILENAMES'),
                   success_termination_mismatches=sum(x['success'] != x['terminated'] for x in episodes),
                   total_seconds=time.perf_counter() - total_start, replay_exact=True)
     temp = target.with_suffix('.json.tmp')
@@ -464,10 +483,10 @@ def run_pair(args):
     print(json.dumps(result, indent=2), flush=True)
 
 
-def steering_spec(k):
+def steering_spec(k, detector='color', depth='plane'):
     if k <= 0:
         return None
-    return dict(source='percept', detector='color', depth='plane', cams='wrist,third', k=k, radius=STEER_RADIUS,
+    return dict(source='percept', detector=detector, depth=depth, cams='wrist,third', k=k, radius=STEER_RADIUS,
                 steps=STEER_STEPS, place=True, tasks='all six (grasp: Sphere/Stack/Pick; line: LiftPeg; push: Push/Pull)')
 
 
@@ -479,6 +498,15 @@ def sha256(p):
     with p.open('rb') as f:
         for b in iter(lambda: f.read(8 * 1024 * 1024), b''):
             h.update(b)
+    return h.hexdigest()
+
+
+def dir_digest(d):
+    """Checkpoint directory of a remote policy: hash of the relative paths, sizes and mtimes."""
+    h = hashlib.sha256()
+    for f in sorted(p for p in Path(d).rglob('*') if p.is_file()):
+        st = f.stat()
+        h.update(f'{f.relative_to(d)}:{st.st_size}:{int(st.st_mtime)}\n'.encode())
     return h.hexdigest()
 
 
@@ -499,10 +527,18 @@ def stage(name, ckpt, out):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('--ckpt', type=Path, help='stage-3 checkpoint (config.json and experiment_cfg beside it)')
+    ap.add_argument('--ckpt', type=Path, help='stage-3 checkpoint (config.json and experiment_cfg beside it), '
+                                              'or with --policy remote the checkpoint directory the server serves')
+    ap.add_argument('--policy', choices=['kgraph', 'remote'], default='kgraph',
+                    help='remote = a baseline behind a policy server (e.g. baselines/gr00t/server.py) at --remote')
+    ap.add_argument('--remote', help='host:port of the policy server (--policy remote)')
     ap.add_argument('--name', help='run name: results in <out>/<name>/')
     ap.add_argument('--out', type=Path)
     ap.add_argument('--steer', type=float, default=1.0, help='steering gain k; 0 = policy alone')
+    ap.add_argument('--detector', choices=['color', 'owlv2'], default='color',
+                    help='object detector for steering: colour threshold, or OWLv2 + SAM from a text prompt (eval/object_locator.py)')
+    ap.add_argument('--depth', choices=['plane', 'da2'], default='plane',
+                    help='object depth for steering: ray / known-height plane, or Depth-Anything-V2 metric depth')
     ap.add_argument('--policy-seed', type=int, default=POLICY_SEED, help='seed of the per-request policy RNG')
     ap.add_argument('--episodes', type=int, default=50)
     ap.add_argument('--pairs', nargs='+', type=int, default=None, help='indices into the pair list (default: all)')
@@ -531,21 +567,24 @@ def main():
     if VK:
         env.update(VK_ICD_FILENAMES=f'{VK}/lvp_icd.json', MS_RENDER_BACKEND='pci:0',
                    LD_LIBRARY_PATH=f'{VK}/usr/lib/x86_64-linux-gnu:{VK}/lib/x86_64-linux-gnu:' + os.environ.get('LD_LIBRARY_PATH', ''))
-    digest = sha256(ckpt)
-    staged = stage(args.name, ckpt, out)
+    if args.policy == 'remote' and not args.remote:
+        ap.error('--policy remote needs --remote host:port')
+    digest = dir_digest(ckpt) if args.policy == 'remote' else sha256(ckpt)
+    staged = ckpt if args.policy == 'remote' else stage(args.name, ckpt, out)
     manifest = out / f'{args.name}_manifest.json'
     manifest.write_text(json.dumps({
         'checkpoint': str(staged), 'source_checkpoint': str(ckpt), 'checkpoint_sha256': digest,
         'experiment': args.name,
-        'execution_protocol': {'replan_steps': EXEC_HORIZON, 'denoising_steps': 4, 'seed_base': SEED_BASE,
-                               'policy_seed': args.policy_seed, 'steering': steering_spec(args.steer)}}, indent=2) + '\n')
+        'execution_protocol': {'replan_steps': EXEC_HORIZON, 'denoising_steps': 4 if args.policy == 'kgraph' else 'server',
+                               'seed_base': SEED_BASE, 'policy': args.policy,
+                               'policy_seed': args.policy_seed, 'steering': steering_spec(args.steer, args.detector, args.depth)}}, indent=2) + '\n')
     dest = out / args.name
     dest.mkdir(parents=True, exist_ok=True)
     (out / 'logs').mkdir(exist_ok=True)
     if args.reuse:   # copy the 6 transfer pairs of a finished run into the 18-pair run
         prev = REPO / 'eval_results' / args.reuse
         pm = json.loads((prev / f'{args.reuse}_manifest.json').read_text())
-        if (pm.get('checkpoint_sha256') != digest or pm['execution_protocol'].get('steering') != steering_spec(args.steer)
+        if (pm.get('checkpoint_sha256') != digest or pm['execution_protocol'].get('steering') != steering_spec(args.steer, args.detector, args.depth)
                 or pm['execution_protocol'].get('policy_seed', POLICY_SEED) != args.policy_seed):
             raise SystemExit(f'--reuse {args.reuse}: checkpoint, steering or policy seed differs from this run')
         n = 0
@@ -561,7 +600,10 @@ def main():
         if (dest / f'{robot}__{task}.json').exists():
             return f'{robot}/{task}: already done'
         cmd = [sys.executable, str(Path(__file__).resolve()), '--pair', robot, task, '--checkpoint', str(staged),
-               '--manifest', str(manifest), '--out', str(dest), '--episodes', str(args.episodes), '--steer', str(args.steer)]
+               '--manifest', str(manifest), '--out', str(dest), '--episodes', str(args.episodes), '--steer', str(args.steer),
+               '--detector', args.detector, '--depth', args.depth, '--policy', args.policy]
+        if args.remote:
+            cmd += ['--remote', args.remote]
         if args.step_limit:
             cmd += ['--step-limit', str(args.step_limit)]
         t0 = time.time()
@@ -595,7 +637,7 @@ def main():
                          split='transfer' if (robot, task) in PAIRS else 'seen'))
     summary = dict(name=args.name, checkpoint=str(ckpt), sha256=digest, episodes=sum(r['episodes'] for r in rows),
                    successes=sum(r['successes'] for r in rows), rows=rows, minutes=round((time.time() - t0) / 60, 1),
-                   steering=steering_spec(args.steer), reused_from=args.reuse)
+                   steering=steering_spec(args.steer, args.detector, args.depth), reused_from=args.reuse)
     for split in ('transfer', 'seen'):
         sub = [r for r in rows if r['split'] == split]
         if sub:
