@@ -35,6 +35,7 @@ for r in panda_wristcam xarm6_robotiq_wristcam widowxai_wristcam; do
 done
 A=${MS_ASSET_DIR:-$HOME/.maniskill}
 [ -f "$A/data/robots/widowxai/wxai_base.urdf" ] && ok "widowxai asset" || bad "widowxai asset missing: python -m mani_skill.utils.download_asset -y widowxai"
+[ -f "$A/data/robots/widowxai/meshes/link_3.stl.convex.stl" ] && ok "widowxai convex collision meshes" || bad "widowxai convex collision meshes missing (motion planning never succeeds): rerun scripts/setup_env.sh"
 [ -d "$A/data/robots/xarm6" ] && ok "xarm6 asset" || bad "xarm6 asset missing: python -m mani_skill.utils.download_asset -y xarm6"
 
 echo "repository assets"

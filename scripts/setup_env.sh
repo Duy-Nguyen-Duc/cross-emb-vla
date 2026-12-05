@@ -47,6 +47,22 @@ python -c "import mani_skill, os; assert os.path.realpath(mani_skill.__file__).s
 
 log "robot assets (xarm6, widowxai) into ${MS_ASSET_DIR:-~/.maniskill}"
 for a in xarm6 widowxai; do python -m mani_skill.utils.download_asset -y "$a"; done
+# The WidowX AI asset has no <mesh>.convex.stl files, which the motion planner (mplib, convex=True) loads for every
+# collision mesh; without them every plan fails and data generation never ends. Vertices are rounded to 1 um first:
+# the plain hull of link_3.stl is not watertight and mplib rejects it.
+python - <<'PY'
+import glob, os, numpy as np, trimesh
+d = os.path.join(os.path.expanduser(os.environ.get("MS_ASSET_DIR", "~/.maniskill")), "data/robots/widowxai/meshes")
+meshes = [f for f in sorted(glob.glob(os.path.join(d, "*.stl"))) if not f.endswith(".convex.stl")]
+assert meshes, f"no WidowX AI meshes in {d}"
+new = 0
+for f in meshes:
+    if os.path.exists(f + ".convex.stl"): continue
+    hull = trimesh.convex.convex_hull(np.unique(np.round(trimesh.load(f, force="mesh").vertices, 6), axis=0))
+    assert hull.is_watertight, f
+    hull.export(f + ".convex.stl"); new += 1
+print(f"widowxai convex collision meshes: {len(meshes)} meshes, {new} hulls written")
+PY
 
 if [ "${SKIP_PRETRAINED:-0}" != 1 ]; then
   log "pretrained caches: t5-base, Depth-Anything-V2-Metric-Indoor-Small, dinov2_vitb14_reg"
