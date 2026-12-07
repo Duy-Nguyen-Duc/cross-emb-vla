@@ -154,7 +154,7 @@ Compared with a standard policy, the method needs:
 | --- | --- | --- |
 | Joint positions of every joint, gripper joints included, per frame | stage 1 (`action.qpos`) | simulator / robot encoders; training only, not needed at deployment |
 | Object pose per frame | primitive labels (steps 5-6) | simulator / marker or pose tracking; or label the primitives by hand ([`docs/REAL_ROBOT.md`](docs/REAL_ROBOT.md)) |
-| Kinematic graph and joint layout per robot | stage 1 | built from the URDF: `assets/kinematic_graphs/<robot>.json`, `qpos_layout.json` |
+| Kinematic graph and joint layout per robot | stage 1 | built from the URDF (copies in `assets/urdf/`): `assets/kinematic_graphs/<robot>.json`, `qpos_layout.json` |
 | Wrist-camera intrinsics and hand-eye transform, table height | geometry tokens, steering | `assets/wrist_camera/*.json` (`intrinsic_cv`, `T_tcp_cam_cv`), `plane_z` |
 
 The graphs and camera files of the benchmark robots are included: ManiSkill `{panda,xarm6,widowxai}.json` (15 / 21 / 12 nodes), robosuite `rs_{panda,iiwa,ur5e,kinova3}.json`, `wrist_cameras.json` and `wrist_cameras_rs.json`. To rebuild and compare them:
