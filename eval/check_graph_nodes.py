@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import math
 import os
 import random
@@ -226,7 +227,8 @@ def learned_check(ckpt_path, graphs, samples):
     torch.set_grad_enabled(False)
     from model.stage1_graph import TASK_IDS, build_model
     ck = torch.load(ckpt_path, map_location="cpu", weights_only=False)
-    cfg = ck["cfg"]["models"]["stage1"]
+    with open(os.path.join(os.path.dirname(os.path.abspath(ckpt_path)), "config.json")) as f:
+        cfg = json.load(f)["models"]["stage1"]   # the config beside the checkpoint (the copy inside it may predate the release)
     cfg["graph_dir"] = os.path.join(REPO, "assets/kinematic_graphs")
     model = build_model(cfg).eval()
     # only GNN / task embedder / routing weights are needed

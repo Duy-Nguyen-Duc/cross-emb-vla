@@ -45,7 +45,7 @@ MimicGen needs robosuite 1.4.1 and MuJoCo 2.3.2, which cannot share an env with 
 
 **GR00T environment** (only for the baseline): `bash scripts/setup_gr00t_env.sh`, see [Baseline training](#5-baseline-training-gr00t-n15).
 
-ManiSkill rendering uses the CPU renderer lavapipe, so the pixels do not depend on the GPU; see [Troubleshooting](#troubleshooting) to install it without root.
+ManiSkill rendering uses the CPU renderer lavapipe, so the pixels do not depend on the GPU. `scripts/prepare_data.sh` and the ManiSkill benchmark stop unless `VK_FALLBACK_ROOT` or `VK_ICD_FILENAMES` selects lavapipe; see [Troubleshooting](#troubleshooting) to install it, with or without root. Rendering on the host GPU is a separate protocol (`HOST_RENDERER=1`).
 
 ## 1. Data preparation
 
@@ -63,7 +63,7 @@ Three robots and six tasks, all with a wrist camera and a third-view camera:
 
 ```bash
 export MANISKILL_ROOT=$PWD/../ManiSkill
-export VK_FALLBACK_ROOT=<dir>/root               # only with the no-root renderer
+export VK_FALLBACK_ROOT=<dir>/root               # no-root lavapipe; with a system lavapipe: export VK_ICD_FILENAMES=<lvp_icd json>
 bash scripts/prepare_data.sh                     # each step is skipped when its output exists
 ```
 
@@ -285,7 +285,9 @@ python eval/run_percept_steering.py --ckpt weights/maniskill/k5/outputs_stage3_e
 
 Keep the three folders side by side. The stage-3 config records the stage-1 and stage-2 checkpoints; when those paths do not exist, `experiment/inference_wrapper.py` looks for them next to the stage-3 folder. Always use the `metadata.json` that ships with a checkpoint: the statistics depend on the exact demonstrations, and statistics from other demonstrations make the policy send wrong actions. The benchmarks run in simulation and read no dataset.
 
-**Reproducibility.** Fixed: the data pipelines, the K-shot selection, all seeds (training 42, environments 2025 onwards, policy 7, MimicGen 1), the optimizer and schedules, the benchmark protocols, the software renderer, the pinned packages and the ManiSkill and MimicGen commits. Not bit-exact:
+**Config strictness.** The model code accepts the released class names and options only: an unknown class name raises `ValueError` and an unknown option raises `TypeError`, so nothing is dropped silently. The `config.json` beside each checkpoint is the one used; the `cfg` stored inside a `.pth` file is not read.
+
+**Reproducibility.** Fixed: the data pipelines, the K-shot selection, all seeds (training 42, environments 2025 onwards, policy 7, MimicGen 1), the optimizer and schedules, the benchmark protocols, the software renderer (lavapipe is required; each benchmark manifest and per-pair result records the ICD file, the library hash, the Vulkan device and the package versions under `renderer`), the pinned packages and the ManiSkill and MimicGen commits. Not bit-exact:
 
 * regenerated demonstrations (motion-planning and MimicGen success depend on the host);
 * some CUDA kernels;
@@ -328,10 +330,12 @@ docs/            REAL_ROBOT.md, BASELINE_TRAINING.md
 
 **Software Vulkan renderer.** ManiSkill demo replay and the ManiSkill benchmark render on the CPU with Mesa lavapipe.
 
-* With root: `apt install libvulkan1 mesa-vulkan-drivers`, then `export VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json MS_RENDER_BACKEND=pci:0`.
-* Without root: `bash scripts/vulkan_lavapipe_noroot.sh <dir>`, then `export VK_FALLBACK_ROOT=<dir>/root`. `scripts/prepare_data.sh` and the ManiSkill benchmark driver set the remaining variables from it.
+* With root: `apt install libvulkan1 mesa-vulkan-drivers`, then `export VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json`.
+* Without root: `bash scripts/vulkan_lavapipe_noroot.sh <dir>`, then `export VK_FALLBACK_ROOT=<dir>/root`.
 
-A GPU Vulkan driver also works (leave the variables unset), but renders slightly different pixels.
+Keep one of the two variables exported in the shell that runs the commands. `scripts/prepare_data.sh`, `scripts/train_chain.sh` and `eval/run_percept_steering.py` read it, check that the ICD file is lavapipe, and set `MS_RENDER_BACKEND=pci:0` and the library path themselves (`scripts/renderer_env.sh`). They stop with an error when neither variable is set. `scripts/check_setup.sh` runs in its own shell and exports nothing to yours.
+
+**Host renderer (separate protocol).** `HOST_RENDERER=1` (or `--host-renderer` for the benchmark driver) renders on whatever Vulkan device the host has, usually the GPU. The pixels differ slightly from lavapipe, so the demonstrations, the trained models and the benchmark numbers are not those of the reference protocol. The results record `"renderer": {"protocol": "host", ...}`, and `--reuse` refuses to mix the two protocols.
 
 **Time on one A100.** ManiSkill, per K:
 

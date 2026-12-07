@@ -31,7 +31,7 @@ class GeometryTokens(nn.Module):
                  depth_input: int = 224):
         super().__init__()
         if mode != "depth":
-            raise ValueError(f"geometry mode {mode}")
+            raise ValueError(f"geometry_cfg.mode={mode!r} is not supported by this release (only 'depth')")
         self.wrist_view, self.num_views = wrist_view, num_views
         self.coord_range, self.plane_z, self.max_range = coord_range, plane_z, max_range
         self.depth_model, self.depth_input = depth_model, depth_input

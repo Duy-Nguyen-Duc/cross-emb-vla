@@ -14,7 +14,8 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd); cd "$ROOT"
 export GR00T_ROOT=${GR00T_ROOT:-$ROOT/../Isaac-GR00T}
 case $BENCH in
   maniskill) K=${K:-5}; ROBOTS=${ROBOTS:-panda xarm6 widowxai}; EPISODES=${EPISODES:-50}
-             DATASET=dataset_maniskill_prim_q; EVAL=eval/run_percept_steering.py ;;
+             DATASET=dataset_maniskill_prim_q; EVAL=eval/run_percept_steering.py
+             ( . scripts/renderer_env.sh ) || exit 1 ;;   # check only: the benchmark needs lavapipe (or HOST_RENDERER=1)
   robomimic) K=${K:-50}; ROBOTS=${ROBOTS:-rs_panda}; EPISODES=${EPISODES:-150}
              DATASET=dataset_robomimic_prim_q; EVAL=eval/run_percept_steering_rs.py ;;
   *) echo "BENCH must be maniskill or robomimic"; exit 1 ;;

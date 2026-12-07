@@ -15,7 +15,6 @@ import numpy as np
 
 REPO = Path(__file__).resolve().parents[1]
 MANISKILL = Path(os.environ.get('MANISKILL_ROOT', REPO.parent / 'ManiSkill'))
-VK = os.environ.get('VK_FALLBACK_ROOT')   # software Vulkan (lavapipe) root, see scripts/vulkan_lavapipe_noroot.sh
 CALIB = REPO / 'assets/wrist_camera/wrist_cameras.json'
 
 PAIRS = [
@@ -475,6 +474,7 @@ def run_pair(args):
                   policy=remote.info if remote is not None else 'kgraph',
                   step_budget=args.step_limit or STEP_LENGTHS[task],
                   steering=steering_spec(args.steer, args.detector, args.depth), renderer_icd=os.environ.get('VK_ICD_FILENAMES'),
+                  renderer=dict(manifest.get('renderer', {}), **renderer_runtime()),
                   success_termination_mismatches=sum(x['success'] != x['terminated'] for x in episodes),
                   total_seconds=time.perf_counter() - total_start, replay_exact=True)
     temp = target.with_suffix('.json.tmp')
@@ -525,6 +525,56 @@ def stage(name, ckpt, out):
     return link
 
 
+def renderer_env(host):
+    """(environment of the workers, renderer record of the manifest).
+
+    Reference protocol: Mesa lavapipe (CPU), from VK_FALLBACK_ROOT (scripts/vulkan_lavapipe_noroot.sh) or from
+    VK_ICD_FILENAMES (system lavapipe). --host-renderer keeps the host's Vulkan device: a separate protocol."""
+    if host:
+        return {}, dict(protocol='host', icd=os.environ.get('VK_ICD_FILENAMES'),
+                        render_backend=os.environ.get('MS_RENDER_BACKEND'))
+    root, env = os.environ.get('VK_FALLBACK_ROOT'), {}
+    if root:
+        icd = Path(root) / 'lvp_icd.json'
+        env['LD_LIBRARY_PATH'] = (f'{root}/usr/lib/x86_64-linux-gnu:{root}/lib/x86_64-linux-gnu:'
+                                  + os.environ.get('LD_LIBRARY_PATH', ''))
+    elif os.environ.get('VK_ICD_FILENAMES'):
+        icd = Path(os.environ['VK_ICD_FILENAMES'])
+    else:
+        raise SystemExit('renderer: set VK_FALLBACK_ROOT or VK_ICD_FILENAMES to the lavapipe renderer (README, '
+                         'Troubleshooting), or pass --host-renderer to render on the host Vulkan device '
+                         '(separate protocol, pixels differ)')
+    try:
+        lib = json.loads(icd.read_text())['ICD']['library_path']
+    except (OSError, ValueError, KeyError) as e:
+        raise SystemExit(f'renderer: {icd} is not a Vulkan ICD file ({e})')
+    if 'lvp' not in Path(lib).name:
+        raise SystemExit(f'renderer: {icd} selects {lib}, not lavapipe (libvulkan_lvp); pass --host-renderer '
+                         'to use it as a separate protocol')
+    lib_path = next((p for p in [Path(lib), icd.parent / lib] if p.is_file()), None)   # a bare name is left to the loader
+    env.update(VK_ICD_FILENAMES=str(icd), MS_RENDER_BACKEND='pci:0')
+    return env, dict(protocol='lavapipe', icd=str(icd), library=lib, render_backend='pci:0',
+                     library_resolved=str(lib_path.resolve()) if lib_path else None,
+                     library_sha256=sha256(lib_path) if lib_path else None)
+
+
+def renderer_runtime():
+    """What the worker rendered with: package versions and the Vulkan devices sapien sees."""
+    from importlib.metadata import PackageNotFoundError, version
+    out = {}
+    for pkg in ('sapien', 'mani_skill', 'torch', 'numpy'):
+        try:
+            out[f'{pkg}_version'] = version(pkg)
+        except PackageNotFoundError:
+            out[f'{pkg}_version'] = None
+    try:
+        import sapien
+        out['vulkan_devices'] = str(sapien.render.get_device_summary())
+    except Exception as e:   # the query is informative only
+        out['vulkan_devices'] = f'unavailable: {type(e).__name__}: {e}'
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--ckpt', type=Path, help='stage-3 checkpoint (config.json and experiment_cfg beside it), '
@@ -548,6 +598,8 @@ def main():
     ap.add_argument('--retries', type=int, default=6, help='re-run pairs that did not finish')
     ap.add_argument('--wait', type=int, default=600, help='seconds between retries')
     ap.add_argument('--step-limit', type=int, default=None, help='smoke tests only')
+    ap.add_argument('--host-renderer', action='store_true',
+                    help='render on the host Vulkan device instead of lavapipe: a separate protocol, recorded in the results')
     ap.add_argument('--pair', nargs=2, metavar=('ROBOT', 'TASK'), help='worker mode: run this pair in-process')
     ap.add_argument('--checkpoint', type=Path, help='worker mode: staged checkpoint')
     ap.add_argument('--manifest', type=Path, help='worker mode: manifest json')
@@ -564,9 +616,8 @@ def main():
     xdg.mkdir(mode=0o700, parents=True, exist_ok=True)
     env = dict(os.environ, PYTHONNOUSERSITE='1', PYTHONUNBUFFERED='1', OMP_NUM_THREADS='2', MKL_NUM_THREADS='2',
                OPENBLAS_NUM_THREADS='2', LP_NUM_THREADS='8', PYTHONPATH=f'{REPO}:{MANISKILL}', XDG_RUNTIME_DIR=str(xdg))
-    if VK:
-        env.update(VK_ICD_FILENAMES=f'{VK}/lvp_icd.json', MS_RENDER_BACKEND='pci:0',
-                   LD_LIBRARY_PATH=f'{VK}/usr/lib/x86_64-linux-gnu:{VK}/lib/x86_64-linux-gnu:' + os.environ.get('LD_LIBRARY_PATH', ''))
+    renv, renderer = renderer_env(args.host_renderer or os.environ.get('HOST_RENDERER') == '1')
+    env.update(renv)
     if args.policy == 'remote' and not args.remote:
         ap.error('--policy remote needs --remote host:port')
     digest = dir_digest(ckpt) if args.policy == 'remote' else sha256(ckpt)
@@ -574,7 +625,7 @@ def main():
     manifest = out / f'{args.name}_manifest.json'
     manifest.write_text(json.dumps({
         'checkpoint': str(staged), 'source_checkpoint': str(ckpt), 'checkpoint_sha256': digest,
-        'experiment': args.name,
+        'experiment': args.name, 'renderer': renderer,
         'execution_protocol': {'replan_steps': EXEC_HORIZON, 'denoising_steps': 4 if args.policy == 'kgraph' else 'server',
                                'seed_base': SEED_BASE, 'policy': args.policy,
                                'policy_seed': args.policy_seed, 'steering': steering_spec(args.steer, args.detector, args.depth)}}, indent=2) + '\n')
@@ -587,6 +638,10 @@ def main():
         if (pm.get('checkpoint_sha256') != digest or pm['execution_protocol'].get('steering') != steering_spec(args.steer, args.detector, args.depth)
                 or pm['execution_protocol'].get('policy_seed', POLICY_SEED) != args.policy_seed):
             raise SystemExit(f'--reuse {args.reuse}: checkpoint, steering or policy seed differs from this run')
+        if 'renderer' not in pm:
+            print(f'--reuse {args.reuse}: WARNING that run recorded no renderer; assuming {renderer["protocol"]}', flush=True)
+        elif pm['renderer'].get('protocol') != renderer['protocol']:
+            raise SystemExit(f'--reuse {args.reuse}: renderer protocol differs from this run')
         n = 0
         for robot, task in pairs:
             for src in (prev / args.reuse).glob(f'{robot}__{task}.*'):
@@ -637,7 +692,7 @@ def main():
                          split='transfer' if (robot, task) in PAIRS else 'seen'))
     summary = dict(name=args.name, checkpoint=str(ckpt), sha256=digest, episodes=sum(r['episodes'] for r in rows),
                    successes=sum(r['successes'] for r in rows), rows=rows, minutes=round((time.time() - t0) / 60, 1),
-                   steering=steering_spec(args.steer, args.detector, args.depth), reused_from=args.reuse)
+                   steering=steering_spec(args.steer, args.detector, args.depth), reused_from=args.reuse, renderer=renderer)
     for split in ('transfer', 'seen'):
         sub = [r for r in rows if r['split'] == split]
         if sub:

@@ -1,4 +1,3 @@
-import inspect
 import json
 from pathlib import Path
 import logging
@@ -19,24 +18,6 @@ log = logging.getLogger(__name__)
 # Use timm's names
 IMAGENET_DEFAULT_MEAN = (0.485, 0.456, 0.406)
 IMAGENET_DEFAULT_STD = (0.229, 0.224, 0.225)
-
-
-def _accepted_kwargs(cls, cfg: dict) -> dict:
-    # constructor arguments of cls (and of its parents while it forwards **kwargs);
-    # old config.json files also carry options that no longer exist
-    names = set()
-    for klass in cls.__mro__:
-        if klass is nn.Module or "__init__" not in vars(klass):
-            continue
-        params = inspect.signature(klass.__init__).parameters.values()
-        names |= {p.name for p in params if p.kind not in (p.VAR_KEYWORD, p.VAR_POSITIONAL)}
-        if not any(p.kind == p.VAR_KEYWORD for p in params):
-            break
-    names.discard("self")
-    dropped = sorted(k for k in cfg if k not in names and k != "class_name")
-    if dropped:
-        log.info("%s: ignoring unused config keys %s", cls.__name__, dropped)
-    return {k: v for k, v in cfg.items() if k in names}
 
 
 class MotifPredictor(nn.Module):
@@ -210,7 +191,7 @@ class MotifConditionedPolicy(nn.Module):
             raise ValueError("Must provide mkl_ckpt if add_latent_action is True.")
 
         # MotifPredictor (frozen)
-        self.mkl = MotifPredictor(**_accepted_kwargs(MotifPredictor, mkl_cfg))
+        self.mkl = MotifPredictor(**{k: v for k, v in mkl_cfg.items() if k != "class_name"})
 
         if mkl_ckpt is not None:
             checkpoint = torch.load(mkl_ckpt, map_location="cpu")
@@ -296,10 +277,11 @@ MODEL_REGISTRY = {
 }
 
 def build_model(model_cfg: dict):
+    # Released class names and options only: an unknown key raises TypeError in the constructor.
     name = model_cfg.get("class_name")
     if name == "Stage3ELoRAPolicy" and name not in MODEL_REGISTRY:
         from model.stage3_elora import ELoRAPolicy   # lazy: it imports this module
         MODEL_REGISTRY[name] = ELoRAPolicy
     if name not in MODEL_REGISTRY:
         raise ValueError(f"Unknown model class_name: {name}")
-    return MODEL_REGISTRY[name](**_accepted_kwargs(MODEL_REGISTRY[name], model_cfg))
+    return MODEL_REGISTRY[name](**{k: v for k, v in model_cfg.items() if k != "class_name"})

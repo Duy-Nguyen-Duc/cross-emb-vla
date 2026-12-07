@@ -19,6 +19,7 @@ CONDA_SH=${CONDA_SH:-}; CONDA_ENV=${CONDA_ENV:-kgraph}
 if [ -n "$CONDA_SH" ] && [ -f "$CONDA_SH" ]; then source "$CONDA_SH" && conda activate "$CONDA_ENV"; fi   # else: launched inside an activated env
 export CUDA_VISIBLE_DEVICES=$GPU PYTHONNOUSERSITE=1 PYTHONPATH="$ROOT"
 log() { echo "[$(date -u '+%F %T')] K=$K gpu=$GPU $*"; }
+( . scripts/renderer_env.sh ) || exit 1   # check only: the benchmark needs lavapipe (or HOST_RENDERER=1); fail before training, not after
 run_stage() {   # label artifact cmd...: rerun until the artifact exists
   local label=$1 art=$2 attempt rc; shift 2
   for attempt in $(seq 1 "$MAX_TRIES"); do

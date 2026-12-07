@@ -3,6 +3,7 @@
 #   generate (motion planning) -> replay (rgb, pd_ee_delta_pose) -> LeRobot -> canonical rel-state actions ->
 #   primitive labels -> joint trajectories -> frame cache.
 #   MANISKILL_ROOT=../ManiSkill VK_FALLBACK_ROOT=<lavapipe root> bash scripts/prepare_data.sh
+# The renderer is lavapipe (VK_FALLBACK_ROOT or VK_ICD_FILENAMES, scripts/renderer_env.sh); HOST_RENDERER=1 is a separate protocol.
 # Variables: RAW (demo_data/maniskill/source/h5), NUM_TRAJ (50 per robot-task pair), NUM_PROCS (10), REPLAY_ENVS (10),
 #   ROBOTS, TASKS, CACHE_WORKERS (12), REBUILD_GRAPHS=1 (rebuild the kinematic graphs from the URDFs and diff them).
 set -eu
@@ -13,11 +14,7 @@ ROBOTS=${ROBOTS:-panda xarm6 widowxai}
 TASKS=${TASKS:-PushCube-v1 PlaceSphere-v1 PullCube-v1 LiftPegUpright-v1 PickCube-v1 StackCube-v1}
 H5=trajectory.rgb.pd_ee_delta_pose.physx_cpu.h5
 export PYTHONPATH=$ROOT:$MANISKILL_ROOT PYTHONNOUSERSITE=1
-if [ -n "${VK_FALLBACK_ROOT:-}" ]; then   # software renderer
-  export VK_ICD_FILENAMES=$VK_FALLBACK_ROOT/lvp_icd.json \
-         LD_LIBRARY_PATH=$VK_FALLBACK_ROOT/usr/lib/x86_64-linux-gnu:$VK_FALLBACK_ROOT/lib/x86_64-linux-gnu:${LD_LIBRARY_PATH:-} \
-         MS_RENDER_BACKEND=${MS_RENDER_BACKEND:-pci:0}
-fi
+. scripts/renderer_env.sh || exit 1   # lavapipe, or HOST_RENDERER=1
 export LP_NUM_THREADS=${LP_NUM_THREADS:-8} XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-$(mktemp -d)}
 log() { echo "[$(date -u '+%F %T')] data $*"; }
 NPROC=$(( NUM_PROCS < NUM_TRAJ ? NUM_PROCS : 1 ))   # ManiSkill only merges per-process files when num_procs < num_traj

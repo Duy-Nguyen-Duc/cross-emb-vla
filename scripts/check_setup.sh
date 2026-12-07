@@ -65,13 +65,13 @@ SamProcessor.from_pretrained("facebook/sam-vit-base"); SamModel.from_pretrained(
 PY
 
 echo "software Vulkan renderer (lavapipe)"
-VK=${VK_FALLBACK_ROOT:-}
-if [ -n "$VK" ]; then
-  export VK_ICD_FILENAMES=$VK/lvp_icd.json LD_LIBRARY_PATH=$VK/usr/lib/x86_64-linux-gnu:$VK/lib/x86_64-linux-gnu:${LD_LIBRARY_PATH:-}
-  [ -f "$VK/lvp_icd.json" ] && ok "VK_FALLBACK_ROOT=$VK" || bad "$VK/lvp_icd.json missing"
-elif [ -n "${VK_ICD_FILENAMES:-}" ]; then ok "VK_ICD_FILENAMES=$VK_ICD_FILENAMES"
-else echo "  WARN neither VK_FALLBACK_ROOT nor VK_ICD_FILENAMES set: rendering will use whatever Vulkan device the system has"; fi
-export MS_RENDER_BACKEND=${MS_RENDER_BACKEND:-pci:0} XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-$(mktemp -d)} LP_NUM_THREADS=${LP_NUM_THREADS:-4}
+if . scripts/renderer_env.sh 2> /dev/null; then
+  if [ "${HOST_RENDERER:-0}" = 1 ]; then echo "  WARN HOST_RENDERER=1: host Vulkan device, not the reference protocol (pixels differ from lavapipe)"
+  else ok "lavapipe ICD $VK_ICD_FILENAMES"; fi
+else
+  bad "no lavapipe renderer: export VK_FALLBACK_ROOT or VK_ICD_FILENAMES (README, Troubleshooting), or HOST_RENDERER=1 for the host-renderer protocol"
+fi
+export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-$(mktemp -d)} LP_NUM_THREADS=${LP_NUM_THREADS:-4}
 python - <<'PY' 2> /dev/null && ok "PickCube-v1 / panda_wristcam renders 256x256 third-view + wrist rgb" || bad "ManiSkill rgb render (Vulkan / renderer setup)"
 import gymnasium as gym, mani_skill.envs, numpy as np
 env = gym.make("PickCube-v1", obs_mode="rgb", robot_uids="panda_wristcam", sim_backend="physx_cpu",
@@ -84,4 +84,6 @@ for c in ("third_view_camera", "hand_camera"):
 env.close()
 PY
 
+echo "This script exports nothing to your shell: keep VK_FALLBACK_ROOT or VK_ICD_FILENAMES (or HOST_RENDERER=1) exported"
+echo "for scripts/prepare_data.sh and the ManiSkill benchmark, which select the renderer from them."
 [ $fail = 0 ] && echo "ALL CHECKS PASSED" || { echo "SOME CHECKS FAILED"; exit 1; }

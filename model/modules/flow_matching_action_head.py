@@ -13,7 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, field
 from typing import Any, Dict, Mapping, Optional, Union
 
 import torch
@@ -116,9 +116,8 @@ class FlowmatchingActionHeadConfig:
         cfg: Mapping[str, Any],
     ) -> "FlowmatchingActionHeadConfig":
         """Create a config instance from a dictionary.Useful when loading JSON/YAML configs."""
-        # keys of options that no longer exist (old config.json files) are ignored
-        names = {f.name for f in fields(cls)}
-        return cls(**{k: v for k, v in cfg.items() if k in names})
+        # released options only: an unknown key raises TypeError
+        return cls(**dict(cfg.items()))
 
     @classmethod
     def from_any(
