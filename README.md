@@ -268,7 +268,11 @@ On ManiSkill you can swap the detector and the depth source; the defaults produc
 
 ## 4. Pretrained checkpoints
 
-The ManiSkill checkpoints for K = 1, 3, 5, 10, 50 are in `weights/` (download from `<weights-url>`):
+The ManiSkill checkpoints for K = 1, 3, 5, 10, 50 are on Hugging Face at [G7xHp2Qv/GRAFT](https://huggingface.co/G7xHp2Qv/GRAFT). Download them into `weights/`:
+
+```bash
+hf download G7xHp2Qv/GRAFT --local-dir weights      # older huggingface_hub: huggingface-cli download
+```
 
 ```plaintext
 weights/maniskill/k<K>/
